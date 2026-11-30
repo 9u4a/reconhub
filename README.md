@@ -35,7 +35,7 @@
 |----|------|
 | **Host focus** (상단 바) | 호스트 하나를 고르면 Endpoints·Parameters·Findings가 그 호스트 행만 표시 |
 | **Dashboard** | 요약 통계 + 호스트 스코어카드, 다른 탭으로 이동, 호스트 데이터 삭제 |
-| **Endpoints** | 엔드포인트 인벤토리 (dedup, Auth 관찰) |
+| **Endpoints** | 엔드포인트 인벤토리 (dedup, Auth 관찰, 트래픽 관측 횟수 **Seen**) |
 | **Parameters** | 파라미터 + 취약점 후보 Class 자동 분류(이름 + 값 모양: 숫자 ID·UUID→IDOR, URL→Redirect/SSRF 등) |
 | **Findings** | 탐지 결과 심각도/카테고리 집계 + 트리아지, 모든 탐지에 **Hint**(어떻게 테스트할지) |
 | **JS Assets** | JS 파일 수집·분석, 라이브러리·서드파티·빈 청크 자동 숨김, 파일별 Risk 순 정렬, 확증 못 한 매치는 파일별 **Notes**로, 상세는 Findings·Client Flows·Notes·Endpoints·File 탭별 정렬 표 |

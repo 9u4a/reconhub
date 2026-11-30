@@ -22,9 +22,10 @@ import java.util.List;
 public final class EndpointsPanel extends AbstractTablePanel<Endpoint> {
 
     private static final String[] COLS =
-            {"Method", "Host", "Path", "Status", "Content-Type", "Params", "Auth", "Source"};
+            {"Method", "Host", "Path", "Status", "Content-Type", "Params", "Auth", "Seen", "Source"};
     private static final int COL_STATUS = 3;
     private static final int COL_AUTH = 6;
+    private static final int COL_SEEN = 7;
 
     private final DataStore store;
     private final PayloadCheatsheet cheatsheet;
@@ -211,16 +212,16 @@ public final class EndpointsPanel extends AbstractTablePanel<Endpoint> {
     @Override protected String[] columns() { return COLS; }
 
     @Override protected int[] columnWidths() {
-        return new int[]{60, 160, 320, 60, 150, 60, 60, 90};
+        return new int[]{60, 160, 320, 60, 150, 60, 60, 60, 90};
     }
 
-    // Status (3) and Params (5) are numeric -- declared so the sorter compares them as numbers
+    // Status (3), Params (5) and Seen (7) are numeric -- declared so the sorter compares them as numbers
     // instead of lexicographically (which would put e.g. "10" before "2"). A static constant (0.43.8,
     // was `new Class<?>[]{...}` built fresh here) -- JTable.getCellRenderer calls columnClasses() once
     // per cell per repaint via Model.getColumnClass, so every subclass's override was allocating a new
     // array for the exact same, never-changing content on every cell of every repaint.
     private static final Class<?>[] COLUMN_CLASSES =
-            {null, null, null, Integer.class, null, Integer.class, null, null};
+            {null, null, null, Integer.class, null, Integer.class, null, Integer.class, null};
 
     @Override protected Class<?>[] columnClasses() {
         return COLUMN_CLASSES;
@@ -235,7 +236,10 @@ public final class EndpointsPanel extends AbstractTablePanel<Endpoint> {
             case 4 -> shortCt(e.getContentType());
             case 5 -> e.getParamCount();
             case COL_AUTH -> e.authStatus();
-            case 7 -> String.join(",", e.getSources());
+            // Seen = traffic observations; blank for JS-discovered links, whose counter tracks how often
+            // the link was found in JS, not requests seen.
+            case COL_SEEN -> "JS".equals(e.getMethod()) ? null : e.getObservations();
+            case 8 -> String.join(",", e.getSources());
             default -> "";
         };
     }
