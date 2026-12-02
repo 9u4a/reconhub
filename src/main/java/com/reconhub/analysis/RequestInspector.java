@@ -39,6 +39,8 @@ public final class RequestInspector {
             Pattern.compile("(?i)(?:src|srcset)\\s*=\\s*[\"']http://");
 
     private final DataStore store;
+    // 0.68.0: per-host body fingerprints of sensitive-path 2xx responses (soft-404 / SPA catch-all).
+    private final ExposedPaths.CatchAll catchAll = new ExposedPaths.CatchAll();
 
     public RequestInspector(DataStore store) {
         this.store = store;
@@ -57,7 +59,7 @@ public final class RequestInspector {
         boolean html = contentType != null && contentType.toLowerCase(Locale.ROOT).contains("html");
         int status = response != null ? response.statusCode() : 0;
 
-        checkSensitiveFile(url, path, status, rr);
+        checkSensitiveFile(host, url, path, status, body, rr);
         HeaderChecks.Hit basic = HeaderChecks.basicAuth(host, request.headerValue("Authorization"),
                 url.regionMatches(true, 0, "https://", 0, 8));
         if (basic != null) {
@@ -115,12 +117,38 @@ public final class RequestInspector {
         }
     }
 
-    /** Flags config/credential/backup files that were actually served (2xx). */
-    private void checkSensitiveFile(String url, String path, int status, HttpRequestResponse rr) {
+    /**
+     * Flags config/credential/backup files that were actually served (2xx). 0.68.0: a path covered by
+     * {@code exposed-paths.json} is reported only when the body looks like that file; any other sensitive or
+     * backup path is skipped when the body is the host's HTML shell / catch-all response (soft 404).
+     */
+    private void checkSensitiveFile(String host, String url, String path, int status, String body,
+                                    HttpRequestResponse rr) {
         if (status < 200 || status >= 300 || path == null || path.isEmpty()) {
             return;
         }
-        if (SENSITIVE_FILE.matcher(path).find()) {
+        boolean sensitive = SENSITIVE_FILE.matcher(path).find();
+        boolean backup = !sensitive && BACKUP_FILE.matcher(path).find();
+        ExposedPaths.Rule rule = ExposedPaths.ruleFor(path);
+        if (rule == null && !sensitive && !backup) {
+            return;
+        }
+        boolean repeated = body != null && !body.isEmpty() && catchAll.seenElsewhere(host, path, body);
+        if (rule != null) {
+            ExposedPaths.Verdict v = ExposedPaths.judge(path, body, repeated);
+            if (v.report()) {
+                String evidence = "served: " + path + " (" + v.reason() + ")";
+                if (rule.note() != null && !rule.note().isBlank()) {
+                    evidence = evidence + "  |  Try: " + rule.note();
+                }
+                add(rule.severity(), rule.type(), "file|" + url, url, evidence, rr);
+            }
+            return;
+        }
+        if (body != null && ExposedPaths.softNotFound(body, repeated)) {
+            return;
+        }
+        if (sensitive) {
             add(Finding.Severity.HIGH, "Exposed sensitive file", "file|" + url, url,
                     "served: " + path, rr);
         } else if (BACKUP_FILE.matcher(path).find()) {
