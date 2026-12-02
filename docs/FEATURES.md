@@ -11,6 +11,8 @@ this host…**로 그 호스트의 엔드포인트/파라미터/파인딩/JS/Tec
 
 ## Endpoints
 method+정규화 URL로 dedup한 인벤토리(인증 관찰 Auth 컬럼 포함), 행 선택 시 원문 Request/Response.
+**Template** 컬럼은 숫자·UUID·날짜·해시·토큰 세그먼트와 `:id`·`<id>`·`[id]`·`{{id}}` 표기를 `{id}` 형태로 묶은
+경로 템플릿(예: `/users/42` → `/users/{id}`) — 이 컬럼으로 정렬하면 같은 라우트가 한데 모임.
 **XML/SOAP** Content-Type이면 우클릭 **View payload cheatsheet (XXE)…** 제공. 검색창 옆 **Method/
 Status/Type 필터 버튼**으로 값을 체크박스로 골라 필터링(Burp History 필터처럼, 여러 개 동시 선택 가능).
 
@@ -44,7 +46,9 @@ JS 수집(SHA-256 dedup·옵션 저장) + 내부 엔드포인트·탐지 추출.
 숨김(보기만 숨기고 데이터는 유지). 라이브러리는 기본적으로 시크릿 스캔만 하고 엔드포인트 추출·심화 분석은
 건너뜀(**Settings → JavaScript → Analyze library / vendor / third-party JS too**로 켤 수 있음).
 행 선택 시 상세 영역 머리말에 파일 이름·URL·크기/Risk/라이브러리 배지와 버튼이 나오고, 아래 탭은 모두 정렬 가능한
-표: **Findings**(심각도순, 값·`Try:` 힌트) · **Client Flows**(메서드·경로·Body 키·인증·트리거·함수) ·
+표: **Findings**(심각도순, 값·`Try:` 힌트) · **Client Flows**(메서드·경로·Body 키·인증·트리거·함수 — fetch·axios
+(`baseURL` 결합)·XHR·jQuery·Angular HttpClient·AngularJS `$http`·ky·superagent·`api.get` 같은 클라이언트 객체·
+`sendBeacon`·WebSocket·EventSource, `encodeURIComponent(id)`는 `{id}`로) ·
 **Notes**(구조 분석으로 확증하지 못한 매치: Possible flow / Possible pair / 패턴 이름 · 내용 · Try) · **Endpoints** ·
 **File**(URL·SHA-256·크기·종류·미리보기·저장 경로) · **Response**(캡처된 응답 원문, 임포트된 파일은 없음).
 탭 제목에 건수가 표시되고, 긴 칸은 마우스를 올리면 전체 내용, Ctrl+C로 행 복사. 트래픽에 안 잡힌 파일은 **Import JS
@@ -61,7 +65,8 @@ Severity/Category/Type/JS 파일/Evidence 컬럼으로 보여주고, **Category 
 위에 묶여 보임. **Hide library JS**(기본 켜짐)로 라이브러리 코드에서 나온 탐지를 숨김.
 **민감 경로**: JS에서 추출한 경로 중 admin·actuator/진단·internal/debug·업로드·export·ID 기반 객체
 (`/users/123`)·config·GraphQL 경로를 "어떻게 테스트할지" 힌트와 함께 탐지하고, **Seen** 컬럼에 그 경로가
-캡처된 트래픽에서 실제 응답한 적 있는지(Y/N) 표시. **숨은 파라미터**: JS에서 쓰는 파라미터 이름
+캡처된 트래픽에서 실제 응답한 적 있는지(Y/N) 표시(경로 템플릿 기준이라 JS의 `/users/:id`와 캡처된
+`/users/42`도 같은 경로로 봄). **숨은 파라미터**: JS에서 쓰는 파라미터 이름
 (`URLSearchParams`/`FormData`/쿼리 문자열/axios `params` 등)을 모으고, 그중 debug·isAdmin·role·redirect·
 callback·userId 같은 의미 있는 이름은 "Hidden parameter in JS" 탐지로 표시 — **Seen**은 그 이름이 캡처된
 요청 파라미터로 나온 적 있는지(Y/N). **Untested only**로 아직 한 번도 요청하지 않은(N) 경로·파라미터만

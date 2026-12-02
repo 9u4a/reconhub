@@ -163,6 +163,105 @@ class JsClientFlowsTest {
         assertEquals("route /orders", find(f, "GET", "/api/orders").trigger());
     }
 
+    // ---- 0.67.0: more call families, baseURL, unwrapped placeholders ----------------------
+
+    @Test
+    void concatenatedArgumentIsNamedAfterTheUnwrappedValue() {
+        assertEquals("/u/{id}", one("fetch('/u/' + encodeURIComponent(id));").path());
+        assertEquals("/p/{postId}/c/{n}", one("fetch('/p/' + String(post.postId) + '/c/' + parseInt(n, 10));").path());
+        assertEquals("/q/{key}", one("fetch('/q/' + key.toString().trim());").path());
+        assertEquals("/r/{getId}", one("fetch('/r/' + user.getId());").path());   // other calls keep their name
+    }
+
+    @Test
+    void axiosCreateBaseUrlIsJoined() {
+        List<JsClientFlows.Hit> f = flows("const api = axios.create({baseURL: '/api/v2/', headers: {}});"
+                + " function list(){ return api.get('/users'); }"
+                + " function one(id){ return api.get('orders/' + id); }"
+                + " function ext(){ return api.get('https://other.example/x'); }");
+        find(f, "GET", "/api/v2/users");
+        find(f, "GET", "/api/v2/orders/{id}");
+        find(f, "GET", "https://other.example/x");
+    }
+
+    @Test
+    void defaultsBaseUrlAppliesToAxios() {
+        JsClientFlows.Hit h = one("axios.defaults.baseURL = '/backend'; axios.post('/login', {id: i, pw: p});");
+        assertEquals("/backend/login", h.path());
+        assertEquals(List.of("id", "pw"), h.bodyKeys());
+    }
+
+    @Test
+    void angularHttpClient() {
+        List<JsClientFlows.Hit> f = flows("class UserService { constructor(http){ this.http = http; }"
+                + " get(id){ return this.http.get(`/api/users/${id}`, {params: {expand: 'roles'}}); }"
+                + " save(u){ return this.http.post('/api/users', {name: u.name, email: u.email},"
+                + " {headers: {Authorization: 'Bearer ' + localStorage.getItem('t')}}); } }");
+        JsClientFlows.Hit get = find(f, "GET", "/api/users/{id}");
+        assertEquals("Angular HttpClient", get.via());
+        assertEquals(List.of("expand"), get.queryKeys());
+        JsClientFlows.Hit post = find(f, "POST", "/api/users");
+        assertEquals(List.of("name", "email"), post.bodyKeys());
+        assertEquals("Authorization (localStorage)", post.auth());
+    }
+
+    @Test
+    void angularJsHttpConfigAndShortcuts() {
+        List<JsClientFlows.Hit> f = flows("$http({method: 'PUT', url: '/api/cart/' + itemId, data: {qty: q}});"
+                + " $http.delete('/api/cart/' + itemId);");
+        JsClientFlows.Hit put = find(f, "PUT", "/api/cart/{itemId}");
+        assertEquals("$http", put.via());
+        assertEquals(List.of("qty"), put.bodyKeys());
+        find(f, "DELETE", "/api/cart/{itemId}");
+    }
+
+    @Test
+    void kyAndSuperagent() {
+        List<JsClientFlows.Hit> f = flows("ky.post('/api/comments', {json: {text: t, postId: p}, searchParams: {draft: 1}});"
+                + " ky('/api/likes', {method: 'patch', json: {on: true}});"
+                + " request.post('/api/upload').set('Authorization', tok).query({v: 2}).send({name: n});");
+        JsClientFlows.Hit ky = find(f, "POST", "/api/comments");
+        assertEquals("ky", ky.via());
+        assertEquals(List.of("text", "postId"), ky.bodyKeys());
+        assertEquals(List.of("draft"), ky.queryKeys());
+        assertEquals(List.of("on"), find(f, "PATCH", "/api/likes").bodyKeys());
+        JsClientFlows.Hit sa = find(f, "POST", "/api/upload");
+        assertEquals("superagent", sa.via());
+        assertEquals(List.of("name"), sa.bodyKeys());
+        assertEquals(List.of("v"), sa.queryKeys());
+        assertEquals("Authorization", sa.auth());
+    }
+
+    @Test
+    void importedApiClientObject() {
+        JsClientFlows.Hit h = one("import api from './api'; export const remove = id => api.delete('/api/posts/' + id);");
+        assertEquals("DELETE", h.method());
+        assertEquals("client api", h.via());
+    }
+
+    @Test
+    void beaconWebSocketAndEventSource() {
+        List<JsClientFlows.Hit> f = flows("navigator.sendBeacon('/api/track', JSON.stringify({ev: e, ts: t}));"
+                + " const ws = new WebSocket('wss://rt.example/socket/' + room);"
+                + " const es = new EventSource('/api/stream?topic=' + topic);");
+        assertEquals(List.of("ev", "ts"), find(f, "POST", "/api/track").bodyKeys());
+        assertEquals("WebSocket", find(f, "WS", "wss://rt.example/socket/{room}").via());
+        assertEquals(List.of("topic"), find(f, "GET", "/api/stream").queryKeys());
+    }
+
+    @Test
+    void nonHttpGettersAreIgnored() {
+        assertTrue(flows("cache.get('/api/x'); map.get('/a/b'); this.store.get('/k/v'); client.get(key);").isEmpty());
+    }
+
+    @Test
+    void joinBase() {
+        assertEquals("/api/x", JsClientFlows.joinBase("/api/", "/x"));
+        assertEquals("/api/x", JsClientFlows.joinBase("/api", "x"));
+        assertEquals("https://h/x", JsClientFlows.joinBase("/api", "https://h/x"));
+        assertEquals("/x", JsClientFlows.joinBase("", "/x"));
+    }
+
     @Test
     void templateLiteralPlaceholderNames() {
         assertEquals("/a/{id}/b/{slug}", JsClientFlows.templateLiteral("`/a/${user.id}/b/${encodeURIComponent(slug)}`"));

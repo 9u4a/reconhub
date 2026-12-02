@@ -174,7 +174,8 @@ public final class ClientFlowsPanel extends AbstractTablePanel<ClientFlow> {
     @Override
     protected void extraMenuItems(JPopupMenu menu, ClientFlow f) {
         if (f == null) return;
-        addMenuItem(menu, "Send template to Repeater (sends nothing)", true, () -> sendTemplate(f));
+        // WebSocket flows have no HTTP request to template
+        addMenuItem(menu, "Send template to Repeater (sends nothing)", !"WS".equals(f.getMethod()), () -> sendTemplate(f));
         if (navigator != null && !f.getJsUrl().isEmpty()) {
             addMenuItem(menu, "Open this JS file in JS Assets", true, () -> navigator.filterJsAssets(f.getJsUrl()));
         }

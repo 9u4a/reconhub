@@ -13,10 +13,12 @@ import java.util.regex.Pattern;
 
 /**
  * Client Flow extraction (0.59.0) on a {@link JsStructure}: one row per API call site -- direct
- * {@code fetch} / {@code axios} (incl. {@code axios.create} instances) / {@code XMLHttpRequest.open} /
- * jQuery {@code $.ajax|get|post}, plus calls through the app's own HTTP wrapper (a function whose body
- * directly calls one of those with a path built from its parameter; followed one level only). Pure, no
- * Montoya; called from {@link JsStructuralAnalyzer}.
+ * {@code fetch} / {@code axios} (incl. {@code axios.create} instances and their {@code baseURL}) /
+ * {@code XMLHttpRequest.open} / jQuery {@code $.ajax|get|post} / HTTP-client objects ({@code this.http.get}
+ * Angular HttpClient, AngularJS {@code $http}, {@code ky}, superagent, {@code api.post}...) /
+ * {@code navigator.sendBeacon} / {@code new WebSocket|EventSource}, plus calls through the app's own HTTP
+ * wrapper (a function whose body directly calls one of those with a path built from its parameter; followed
+ * one level only). Pure, no Montoya; called from {@link JsStructuralAnalyzer}.
  *
  * <p>Only literal structure is read: a path must contain a literal part with a '/' (or start with http);
  * non-literal parts become {@code {name}} placeholders. Body/query keys come from literal object keys in
@@ -28,6 +30,19 @@ public final class JsClientFlows {
     private static final Set<String> VERBS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
     private static final Set<String> AXIOS_NO_DATA = Set.of("get", "delete", "head", "options");
     private static final Set<String> AXIOS_DATA = Set.of("post", "put", "patch");
+    private static final Set<String> CLIENT_NO_DATA = Set.of("get", "delete", "head", "options", "jsonp");
+    // Receiver names (lower-cased) of HTTP-client objects that aren't visible axios.create instances: Angular
+    // HttpClient fields, AngularJS $http, ky, superagent, and an API client imported from another module.
+    // A flow still needs a literal path with a '/', which keeps cache.get / map.get style calls out.
+    private static final Set<String> CLIENT_RECEIVERS = Set.of("http", "httpclient", "_http", "$http", "ky",
+            "superagent", "request", "api", "apiclient", "client", "httpservice", "apiservice", "axiosinstance",
+            "instance");
+    // Calls that only convert / escape their argument: the placeholder is named after the argument.
+    private static final Set<String> UNWRAP_FUNCS = Set.of("encodeURIComponent", "encodeURI", "escape", "String",
+            "Number", "parseInt", "parseFloat", "floor", "round", "ceil", "trunc");
+    // No-arg methods that return the receiver's value in another form: the placeholder keeps the receiver name.
+    private static final Set<String> PASSTHRU_METHODS = Set.of("toString", "trim", "toLowerCase", "toUpperCase",
+            "valueOf", "toFixed");
     private static final Pattern AUTH_HEADER = Pattern.compile(
             "(?i)^(?:authorization|x-api-key|api-?key|x-auth-token|x-access-token|access-?token|token|x-token|x-jwt)$");
     private static final Pattern HANDLER_KEY = Pattern.compile("^on[A-Z][A-Za-z]{1,30}$");
@@ -42,6 +57,8 @@ public final class JsClientFlows {
     private final Set<String> axiosNames = new HashSet<>(Set.of("axios"));
     private final Map<String, String> instanceAuth = new HashMap<>();   // axios instance -> auth source
     private String globalAuth = "";
+    private final Map<String, String> instanceBase = new HashMap<>();   // axios instance -> baseURL template
+    private String globalBase = "";
     private final Map<String, String> handlerOf = new HashMap<>();      // function name -> "onClick" / "click listener"
     private final Map<String, String> routeOf = new HashMap<>();        // component name -> "/route"
     private final Map<String, Wrapper> wrappers = new LinkedHashMap<>();
@@ -71,6 +88,15 @@ public final class JsClientFlows {
             int r = a.rhsStart();
             if (st.isWord(r, "axios") && st.ch(r + 1) == '.' && st.isWord(r + 2, "create")) {
                 axiosNames.add(a.name());
+                if (st.ch(r + 3) == '(') {
+                    List<int[]> as = st.args(r + 3);
+                    if (!as.isEmpty()) {
+                        Map<String, int[]> cfg = objectAt(as.get(0), st.scope[r]);
+                        int[] base = cfg.containsKey("baseURL") ? cfg.get("baseURL") : cfg.get("baseUrl");
+                        String b = base == null ? null : template(base, st.scope[r]);
+                        if (b != null && !b.isEmpty()) instanceBase.put(a.name(), b);
+                    }
+                }
             }
         }
         for (int i = 0; i < st.n; i++) {
@@ -86,6 +112,17 @@ public final class JsClientFlows {
                 if (mentionsAuth(i, end)) {
                     instanceAuth.put(st.text(i - 2), "Authorization (defaults)");
                     if (st.isWord(i - 2, "axios")) globalAuth = "Authorization (defaults)";
+                }
+                // X.defaults.baseURL = "/api"
+                if (st.ch(i + 1) == '.' && (st.isWord(i + 2, "baseURL") || st.isWord(i + 2, "baseUrl"))
+                        && "=".equals(st.text(i + 3))) {
+                    byte k = st.kind(i + 4);
+                    if (k == JsLexer.STRING || k == JsLexer.TEMPLATE) {
+                        String b = template(new int[]{i + 4, i + 4}, st.scope[i]);
+                        if (b != null && !b.isEmpty()) {
+                            if (st.isWord(i - 2, "axios")) globalBase = b; else instanceBase.put(st.text(i - 2), b);
+                        }
+                    }
                 }
             }
             // onClick: handleSave  /  addEventListener("click", handleSave)
@@ -162,6 +199,22 @@ public final class JsClientFlows {
             } else if ((w.equals("$") || w.equals("jQuery")) && !member && st.ch(i + 1) == '.' && st.ident(i + 2)
                     && st.ch(i + 3) == '(') {
                 jqueryCall(i, st.text(i + 2), i + 3);
+            } else if (isClientReceiver(i, w, member) && st.ch(i + 1) == '.' && st.ident(i + 2) && st.ch(i + 3) == '(') {
+                clientCall(i, w, member, st.text(i + 2), i + 3);
+            } else if ((w.equals("$http") || w.equals("ky")) && !member && st.ch(i + 1) == '(') {
+                clientConfigCall(i, w, i + 1);
+            } else if (w.equals("sendBeacon") && member && st.isWord(i - 2, "navigator") && st.ch(i + 1) == '(') {
+                List<int[]> as = st.args(i + 1);
+                if (!as.isEmpty()) {
+                    emit(i, as.get(0), "POST", as.size() >= 2 ? keysOf(as.get(1), st.scope[i]) : List.of(), "",
+                            "sendBeacon", null);
+                }
+            } else if ((w.equals("WebSocket") || w.equals("EventSource")) && st.isWord(i - 1, "new")
+                    && st.ch(i + 1) == '(') {
+                List<int[]> as = st.args(i + 1);
+                if (!as.isEmpty()) {
+                    emit(i, as.get(0), w.equals("WebSocket") ? "WS" : "GET", List.of(), "", w, null);
+                }
             }
         }
     }
@@ -192,6 +245,7 @@ public final class JsClientFlows {
         String name = st.text(i);
         int scopeId = st.scope[i];
         String instAuth = instanceAuth.getOrDefault(name, globalAuth);   // axios.create inherits axios.defaults
+        String base = instanceBase.getOrDefault(name, globalBase);
         if (st.ch(i + 1) == '.' && st.ident(i + 2) && st.ch(i + 3) == '(') {
             String verb = st.text(i + 2);
             List<int[]> as = st.args(i + 3);
@@ -202,31 +256,37 @@ public final class JsClientFlows {
                 Map<String, int[]> cfg = as.size() > cfgIdx ? objectAt(as.get(cfgIdx), scopeId) : Map.of();
                 String auth = firstNonEmpty(authOf(cfg.get("headers"), scopeId), instAuth);
                 emit(i, as.get(0), verb.toUpperCase(Locale.ROOT), body, auth, axiosVia(name),
-                        keysOf(cfg.get("params"), scopeId));
+                        keysOf(cfg.get("params"), scopeId), base);
             } else if (verb.equals("request")) {
-                axiosConfig(i, as.get(0), scopeId, instAuth, name);
+                axiosConfig(i, as.get(0), scopeId, instAuth, name, base);
             }
         } else if (st.ch(i + 1) == '(') {
             List<int[]> as = st.args(i + 1);
             if (as.isEmpty()) return;
             if (st.ch(as.get(0)[0]) == '{') {
-                axiosConfig(i, as.get(0), scopeId, instAuth, name);
+                axiosConfig(i, as.get(0), scopeId, instAuth, name, base);
             } else {
                 Map<String, int[]> cfg = as.size() >= 2 ? objectAt(as.get(1), scopeId) : Map.of();
                 emit(i, as.get(0), methodOf(cfg), keysOf(cfg.get("data"), scopeId),
                         firstNonEmpty(authOf(cfg.get("headers"), scopeId), instAuth), axiosVia(name),
-                        keysOf(cfg.get("params"), scopeId));
+                        keysOf(cfg.get("params"), scopeId), base);
             }
         }
     }
 
-    private void axiosConfig(int at, int[] cfgRange, int scopeId, String instAuth, String name) {
+    private void axiosConfig(int at, int[] cfgRange, int scopeId, String instAuth, String name, String base) {
         Map<String, int[]> cfg = objectAt(cfgRange, scopeId);
         int[] url = cfg.get("url");
         if (url == null) return;
+        String b = base;
+        int[] own = cfg.containsKey("baseURL") ? cfg.get("baseURL") : cfg.get("baseUrl");
+        if (own != null) {
+            String t = template(own, scopeId);
+            if (t != null) b = t;
+        }
         emit(at, url, methodOf(cfg), keysOf(cfg.get("data"), scopeId),
                 firstNonEmpty(authOf(cfg.get("headers"), scopeId), instAuth), axiosVia(name),
-                keysOf(cfg.get("params"), scopeId));
+                keysOf(cfg.get("params"), scopeId), b);
     }
 
     /** Literal method of a config object: GET when absent, null when present but not literal. */
@@ -238,6 +298,85 @@ public final class JsClientFlows {
 
     private static String axiosVia(String name) {
         return name.equals("axios") ? "axios" : "axios instance " + name;
+    }
+
+    /** An HTTP-client object call receiver: a known client name, bare or as {@code this.x}, that isn't an
+     * axios.create instance (those go through {@link #axiosCall}). */
+    private boolean isClientReceiver(int i, String w, boolean member) {
+        return CLIENT_RECEIVERS.contains(w.toLowerCase(Locale.ROOT)) && !axiosNames.contains(w)
+                && (!member || st.isWord(i - 2, "this"));
+    }
+
+    private static String clientVia(String recv, boolean member) {
+        String r = recv.toLowerCase(Locale.ROOT);
+        if (r.equals("$http")) return "$http";
+        if (r.equals("ky")) return "ky";
+        if (r.equals("superagent") || r.equals("request")) return "superagent";
+        if (member && r.contains("http")) return "Angular HttpClient";
+        return "client " + recv;
+    }
+
+    /** {@code client.verb(url, ...)}: Angular HttpClient / axios-like {@code (url, body, options)}, ky
+     * {@code (url, {json, searchParams, headers})}, and superagent chains ({@code .send(..)}, {@code .query(..)},
+     * {@code .set(..)}). */
+    private void clientCall(int i, String recv, boolean member, String verb, int open) {
+        String v = verb.toLowerCase(Locale.ROOT);
+        boolean data = AXIOS_DATA.contains(v);
+        if (!data && !CLIENT_NO_DATA.contains(v)) return;
+        List<int[]> as = st.args(open);
+        if (as.isEmpty()) return;
+        int scopeId = st.scope[i];
+        boolean ky = recv.equalsIgnoreCase("ky");
+        Map<String, int[]> opt;
+        List<String> body = new ArrayList<>();
+        List<String> query = new ArrayList<>();
+        if (ky) {
+            opt = as.size() >= 2 ? objectAt(as.get(1), scopeId) : Map.of();
+            body.addAll(keysOf(opt.containsKey("json") ? opt.get("json") : opt.get("body"), scopeId));
+            query.addAll(keysOf(opt.get("searchParams"), scopeId));
+        } else {
+            if (data && as.size() >= 2) body.addAll(keysOf(as.get(1), scopeId));
+            int cfgIdx = data ? 2 : 1;
+            opt = as.size() > cfgIdx ? objectAt(as.get(cfgIdx), scopeId) : Map.of();
+            query.addAll(keysOf(opt.get("params"), scopeId));
+        }
+        String auth = authOf(opt.get("headers"), scopeId);
+        // superagent: request.post(url).set('Authorization', t).query({..}).send({..})
+        int c = st.match[open];
+        for (int step = 0; step < 6 && c > 0 && st.ch(c + 1) == '.' && st.ident(c + 2) && st.ch(c + 3) == '('
+                && st.match[c + 3] > c + 3; step++) {
+            String m = st.text(c + 2);
+            List<int[]> ca = st.args(c + 3);
+            if (!ca.isEmpty()) {
+                if (m.equals("send")) body.addAll(keysOf(ca.get(0), scopeId));
+                else if (m.equals("query")) query.addAll(keysOf(ca.get(0), scopeId));
+                else if (m.equals("set") && auth.isEmpty()) {
+                    String h = literalOf(ca.get(0));
+                    if (h != null && AUTH_HEADER.matcher(h).matches()) auth = h + (ca.size() > 1 ? storageHint(ca.get(1)) : "");
+                }
+            }
+            c = st.match[c + 3];
+        }
+        emit(i, as.get(0), v.equals("jsonp") ? "GET" : v.toUpperCase(Locale.ROOT), body, auth, clientVia(recv, member),
+                query);
+    }
+
+    /** {@code $http({method, url, data, params, headers})} and {@code ky(url, {method, json, searchParams})}. */
+    private void clientConfigCall(int i, String recv, int open) {
+        List<int[]> as = st.args(open);
+        if (as.isEmpty()) return;
+        int scopeId = st.scope[i];
+        if (recv.equals("$http")) {
+            Map<String, int[]> cfg = objectAt(as.get(0), scopeId);
+            int[] url = cfg.get("url");
+            if (url == null) return;
+            emit(i, url, methodOf(cfg), keysOf(cfg.get("data"), scopeId), authOf(cfg.get("headers"), scopeId),
+                    "$http", keysOf(cfg.get("params"), scopeId));
+        } else {
+            Map<String, int[]> opt = as.size() >= 2 ? objectAt(as.get(1), scopeId) : Map.of();
+            emit(i, as.get(0), methodOf(opt), keysOf(opt.containsKey("json") ? opt.get("json") : opt.get("body"), scopeId),
+                    authOf(opt.get("headers"), scopeId), "ky", keysOf(opt.get("searchParams"), scopeId));
+        }
     }
 
     private void xhrCall(int i) {
@@ -399,14 +538,32 @@ public final class JsClientFlows {
 
     private void emit(int at, int[] pathRange, String method, List<String> body, String auth, String via,
                       List<String> extraQuery) {
+        emit(at, pathRange, method, body, auth, via, extraQuery, "");
+    }
+
+    /** @param base the client's baseURL template ("" for none), joined in front of a non-absolute path */
+    private void emit(int at, int[] pathRange, String method, List<String> body, String auth, String via,
+                      List<String> extraQuery, String base) {
         int scopeId = st.scope[at];
         String tpl = template(pathRange, scopeId);
         if (tpl == null) return;
-        boolean literal = hasLiteralPath(tpl);
+        String full = joinBase(base, tpl);
+        boolean literal = hasLiteralPath(full);
         // a direct call whose path comes from the enclosing function's parameter makes it a wrapper
-        String wrapperParam = maybeWrapper(at, pathRange, method, auth, via, tpl);
+        String wrapperParam = maybeWrapper(at, pathRange, method, auth, via, full);
         if (!literal || (wrapperParam != null && paramIsPathBase(tpl, wrapperParam))) return;
-        add(at, tpl, method == null ? "GET" : method, body, extraQuery == null ? List.of() : extraQuery, auth, via, snippetAt(at, pathRange[1]));
+        add(at, full, method == null ? "GET" : method, body, extraQuery == null ? List.of() : extraQuery, auth, via, snippetAt(at, pathRange[1]));
+    }
+
+    /** axios-style baseURL join: an absolute URL wins, otherwise base + path with exactly one '/' between. */
+    static String joinBase(String base, String path) {
+        if (base == null || base.isEmpty() || path.startsWith("http://") || path.startsWith("https://")
+                || path.startsWith("//") || path.startsWith("ws://") || path.startsWith("wss://")) {
+            return path;
+        }
+        String b = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+        String p = path.startsWith("/") ? path.substring(1) : path;
+        return p.isEmpty() ? (b.isEmpty() ? "/" : b) : b + "/" + p;
     }
 
     private void add(int at, String tpl, String method, List<String> body, List<String> extraQuery, String auth,
@@ -500,13 +657,28 @@ public final class JsClientFlows {
                 // one operand: member chain / call, up to the next depth-0 '+'
                 int end = i;
                 String last = null;
+                String prev = null;
                 while (end <= r[1] && st.ch(end) != '+') {
                     if ((st.ch(end) == '(' || st.ch(end) == '[') && st.match[end] > end) {
+                        if (st.ch(end) == '(' && end > i && st.ident(end - 1)) {
+                            String fn = st.text(end - 1);
+                            if (UNWRAP_FUNCS.contains(fn)) {
+                                // encodeURIComponent(user.id) / parseInt(id, 10) -> named after the argument
+                                List<int[]> ca = st.args(end);
+                                String inner = ca.isEmpty() ? null : lastPlainIdent(ca.get(0));
+                                if (inner != null) last = inner;
+                            } else if (PASSTHRU_METHODS.contains(fn) && prev != null) {
+                                last = prev;                         // id.toString() -> id
+                            }
+                        }
                         end = st.match[end] + 1;
                         continue;
                     }
                     if (st.ch(end) == '?' || st.ch(end) == ':' || st.ch(end) == '|' || st.ch(end) == '&') return null;
-                    if (st.ident(end)) last = st.text(end);
+                    if (st.ident(end)) {
+                        prev = last;
+                        last = st.text(end);
+                    }
                     end++;
                 }
                 String inlined = (end - 1 == i && st.ident(i)) ? constant(st.text(i), scopeId, depth) : null;
@@ -524,6 +696,15 @@ public final class JsClientFlows {
             }
         }
         return sb.toString();
+    }
+
+    /** The last identifier in a range that isn't a call name or keyword ({@code String(user.id)} -> id). */
+    private String lastPlainIdent(int[] r) {
+        String last = null;
+        for (int k = r[0]; k <= r[1] && k < st.n; k++) {
+            if (st.ident(k) && st.ch(k + 1) != '(' && !JsStructure.KEYWORDS.contains(st.text(k))) last = st.text(k);
+        }
+        return last;
     }
 
     /** A string constant bound to {@code name}: assigned once in this scope or at top level, RHS a plain template. */
