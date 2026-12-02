@@ -41,7 +41,7 @@
 | **JS Assets** | JS 파일 수집·분석, 라이브러리·서드파티·빈 청크 자동 숨김, 파일별 Risk 순 정렬, 확증 못 한 매치는 파일별 **Notes**로, 상세는 Findings·Client Flows·Notes·Endpoints·File 탭별 정렬 표 |
 | **JS Analysis** | 구조 분석으로 **확증된 Lead만** 표시(같은 함수·같은 변수로 이어진 DOM XSS source → sink, 권한 체크가 보호하는 경로, 암호화 호출에 들어가는 키·IV, 민감 경로·숨은 파라미터), 번들을 가로질러 위험한 파일 순, 실제 호출 여부(**Seen**)와 **Untested only** |
 | **Client Flows** | JS에서 화면 기능 → API 요청 지도 추출: fetch·axios·XHR·jQuery 호출(앱 공통 래퍼 포함)마다 메서드·경로 템플릿·body/query 키·인증 헤더 출처·호출 함수·트리거(라우트·이벤트 핸들러), 실제 호출 여부(**Seen**)와 **Untested only**, IDOR·무인증 Hint, **Send template to Repeater**(전송 안 함) |
-| **Tech** | 호스트별 기술 식별 + 보안 헤더 체크 |
+| **Tech** | 호스트별 기술 식별 + 보안 헤더 체크(https·CSP·값까지 고려) |
 | **Match & Replace** ⚠**ACTIVE** | 선택한 행을 **여러 세션으로 한 번에** 재전송(Original·No auth·저장한 계정 체크), 대상×세션 아무 조합이나 전·후 **diff 미리보기**, 스코프 밖·규칙 미적용·토큰 만료 사전 검사, 요청 수·예상 시간 표시, 추가 치환 규칙(체이닝). **Sessions** 패널: 수집된 트래픽에서 계정 자동 찾기, Burp 우클릭 **Save as ReconHub session**, 요청 붙여넣기로 인증 헤더·세션 쿠키 자동 식별(쿠키 단위 교체, JWT 만료 표시), 앱 공용 API 키(X-Api-Key 등)는 유지 선택. 결과는 **실행 목록**(진행률·취소·재실행)과 **엔드포인트×세션 매트릭스**(⚠Same = 권한 우회 의심, Blocked·Different·Error 칩 필터), 원본·재전송 응답 좌우 비교 |
 | **Snapshot Diff** | 저장한 State 파일과 현재 데이터를 비교해 새로 생긴/사라진/바뀐 항목 표시 |
 | **Settings** | 상단 Ingest 바 + General(스코프·수집·분석·메모리) / JavaScript / Findings(필터·사용자 규칙) / Match & Replace(켜기·스로틀) / Export & Data(리포트·워드리스트·State 백업·데이터 삭제) 탭 |

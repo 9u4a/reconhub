@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 
 /**
  * Passive request-side checks that need the request parameters (and, when present, the response):
- * secrets/tokens carried in the URL, redirect parameters reflected into a {@code Location} header
+ * Basic-auth credentials on the request, secrets/tokens carried in the URL, redirect parameters reflected into a {@code Location} header
  * (open-redirect candidate), and request parameter values reflected unencoded into an HTML response
  * (XSS test candidate). All findings are deduplicated; no traffic is generated.
  */
@@ -58,6 +58,11 @@ public final class RequestInspector {
         int status = response != null ? response.statusCode() : 0;
 
         checkSensitiveFile(url, path, status, rr);
+        HeaderChecks.Hit basic = HeaderChecks.basicAuth(host, request.headerValue("Authorization"),
+                url.regionMatches(true, 0, "https://", 0, 8));
+        if (basic != null) {
+            add(basic.severity(), basic.type(), basic.key(), url, basic.evidence(), rr);
+        }
         if (html && body != null && url.startsWith("https://") && MIXED_CONTENT.matcher(body).find()) {
             add(Finding.Severity.LOW, "Mixed content", "mixed|" + host, url,
                     "http:// sub-resource on https page", rr);

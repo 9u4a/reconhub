@@ -37,7 +37,9 @@ class JwtInspectorTest {
         Set<String> hs = labels(jwt("{\"alg\":\"HS256\",\"kid\":\"k1\"}", "{\"sub\":\"1\"}", "abcdefgh"));
         assertTrue(hs.containsAll(Set.of("symmetric HS256", "kid header", "no expiry (exp)")), hs.toString());
         assertTrue(labels(jwt("{\"alg\":\"RS256\",\"jku\":\"https://k.example/jwks\"}",
-                "{\"exp\":1800000100}", "abcdefgh")).contains("embedded key / key URL (jku, x5u, jwk)"));
+                "{\"exp\":1800000100}", "abcdefgh")).contains("embedded key / key URL (jku, x5u, x5c, jwk)"));
+        assertTrue(labels(jwt("{\"alg\":\"RS256\",\"x5c\":[\"MIIBxyz\"]}",
+                "{\"exp\":1800000100}", "abcdefgh")).contains("embedded key / key URL (jku, x5u, x5c, jwk)"));
         assertTrue(labels(jwt("{\"alg\":\"RS256\"}", "{\"iat\":1700000000,\"exp\":1800000000}", "abcdefgh"))
                 .contains("long-lived token"));
         Set<String> claims = labels(jwt("{\"alg\":\"RS256\"}",
@@ -45,6 +47,28 @@ class JwtInspectorTest {
         assertTrue(claims.containsAll(Set.of("sensitive claim", "privilege claim")), claims.toString());
         assertTrue(labels(jwt("{\"alg\":\"RS256\"}", "{\"sub\":\"1\",\"iat\":1799999000,\"exp\":1800000100}",
                 "abcdefgh")).isEmpty());
+    }
+
+    @Test
+    void expiredRequestTokenOnA2xxIsAccepted() {
+        long date = JwtInspector.httpDateEpoch("Wed, 15 Jan 2025 10:00:00 GMT");
+        assertTrue(date > 0);
+        JwtDecoder.Parsed old = JwtDecoder.parse(jwt("{\"alg\":\"RS256\"}",
+                "{\"sub\":\"1\",\"exp\":" + (date - 3 * 3600) + "}", "abcdefgh"));
+        JwtInspector.Issue issue = JwtInspector.expiredAccepted(old, 200, date);
+        assertEquals("expired token accepted", issue.label());
+        assertEquals(Finding.Severity.MEDIUM, issue.severity());
+        assertTrue(issue.tryHint().contains("3 hours"), issue.tryHint());
+        // rejected, no Date, within clock skew, or no exp -> nothing
+        assertEquals(null, JwtInspector.expiredAccepted(old, 401, date));
+        assertEquals(null, JwtInspector.expiredAccepted(old, 200, 0));
+        JwtDecoder.Parsed skew = JwtDecoder.parse(jwt("{\"alg\":\"RS256\"}",
+                "{\"exp\":" + (date - 30) + "}", "abcdefgh"));
+        assertEquals(null, JwtInspector.expiredAccepted(skew, 200, date));
+        JwtDecoder.Parsed noExp = JwtDecoder.parse(jwt("{\"alg\":\"RS256\"}", "{\"sub\":\"1\"}", "abcdefgh"));
+        assertEquals(null, JwtInspector.expiredAccepted(noExp, 200, date));
+        assertEquals(0, JwtInspector.httpDateEpoch("not a date"));
+        assertEquals(0, JwtInspector.httpDateEpoch(null));
     }
 
     @Test

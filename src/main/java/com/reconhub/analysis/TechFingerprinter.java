@@ -6,7 +6,6 @@ import com.reconhub.core.DataStore;
 import com.reconhub.model.Finding;
 import com.reconhub.model.TechInfo;
 
-import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.regex.Matcher;
 
@@ -27,8 +26,9 @@ public final class TechFingerprinter {
     /** @param body the response body already decoded by the caller (0.43.7) -- {@code TrafficIngestor}
      * decodes every response once for its own scanners, so this no longer re-decodes the same bytes
      * just for the "body" tech rules. Pass {@code null} if truly unavailable; body rules are simply
-     * skipped then, same as before when decoding failed. */
-    public void fingerprint(String host, HttpResponse response, String contentType, String body) {
+     * skipped then, same as before when decoding failed.
+     * @param url the request URL; its scheme decides whether HSTS is expected. */
+    public void fingerprint(String host, String url, HttpResponse response, String contentType, String body) {
         if (host == null || host.isBlank() || response == null) {
             return;
         }
@@ -55,7 +55,9 @@ public final class TechFingerprinter {
         }
 
         if (isHtml(contentType)) {
-            Set<String> missing = missingSecurityHeaders(response);
+            boolean https = url != null && url.regionMatches(true, 0, "https://", 0, 8);
+            Set<String> missing = HeaderChecks.missingSecurityHeaders(patterns.securityHeaders(),
+                    response::headerValue, https);
             ti.setMissingSecurityHeaders(missing);
             // Also surface as a Finding (not just the Tech tab) so it flows into severity counts and
             // the SARIF/JSON/HTML/MD exports. Keyed per host (not per value) so repeated computations
@@ -64,7 +66,7 @@ public final class TechFingerprinter {
             // evidence text keeps showing the first-seen set rather than the latest one.
             if (!missing.isEmpty()) {
                 store.recordFinding(new Finding("Missing security headers", Finding.Severity.LOW,
-                        "missing-headers|" + host, "https://" + host,
+                        "missing-headers|" + host, (https ? "https://" : "http://") + host,
                         String.join(", ", missing), false));
             }
         }
@@ -96,16 +98,6 @@ public final class TechFingerprinter {
             }
         }
         return sb.toString();
-    }
-
-    private Set<String> missingSecurityHeaders(HttpResponse response) {
-        Set<String> missing = new LinkedHashSet<>();
-        for (String header : patterns.securityHeaders()) {
-            if (response.headerValue(header) == null) {
-                missing.add(header);
-            }
-        }
-        return missing;
     }
 
     private static boolean isHtml(String contentType) {

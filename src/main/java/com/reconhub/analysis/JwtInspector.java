@@ -6,6 +6,8 @@ import com.reconhub.core.DataStore;
 import com.reconhub.model.Finding;
 
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -19,7 +21,8 @@ import java.util.regex.Pattern;
 /**
  * Passive JWT weakness findings (0.57.0): decodes tokens seen in captured traffic (Authorization header,
  * cookies, response bodies) and reports alg=none, symmetric HS* signing, a missing / very long expiry,
- * key-lookup headers (kid / jku / x5u / jwk), and sensitive or privilege claims -- each with a Try hint.
+ * key-lookup headers (kid / jku / x5u / x5c / jwk), sensitive or privilege claims, and an expired request
+ * token that still got a 2xx -- each with a Try hint.
  * Never verifies a signature or sends anything.
  *
  * <p>One finding per host + issue: every login mints a new token, so the token itself (kept as the masked
@@ -31,6 +34,8 @@ public final class JwtInspector {
 
     public static final String TYPE_PREFIX = "JWT weakness: ";
     static final long LONG_LIVED_DAYS = 30;
+    /** Clock skew tolerated before an expired token counts as accepted. */
+    static final long EXPIRY_SKEW_SEC = 120;
     private static final int MAX_TOKENS_PER_MESSAGE = 4;
     private static final int MAX_EMITTED = 5_000;
     // Like JwtDecoder's pattern but the signature may be empty (alg=none). Bounded, self-limiting classes.
@@ -61,20 +66,81 @@ public final class JwtInspector {
                 continue;
             }
             for (Issue issue : issues(p, rules, Instant.now().getEpochSecond())) {
-                String slot = host.toLowerCase(Locale.ROOT) + "|" + issue.label();
-                String prev = emitted.get(slot);
-                if (prev != null && store.hasFinding(prev)) {
-                    continue;
-                }
-                Finding f = new Finding(TYPE_PREFIX + issue.label(), issue.severity(), token, url,
-                        summary(p) + "  |  Try: " + issue.tryHint(), true);
-                f.setMessages(rr);
-                store.recordFinding(f);
-                if (emitted.size() >= MAX_EMITTED) {
-                    emitted.clear();
-                }
-                emitted.put(slot, f.key());
+                emit(host, url, token, p, issue, rr);
             }
+        }
+    }
+
+    /**
+     * Tokens the request carried ({@code requestTexts}: Authorization / Cookie values) that had already
+     * expired by the response's {@code Date} and still got a 2xx. The server's own Date is the clock, so
+     * replayed history isn't judged against today. Skipped when there is no parsable Date.
+     */
+    public void inspectAccepted(String host, String url, List<String> requestTexts, int status,
+                                String responseDate, HttpRequestResponse rr) {
+        if (requestTexts == null || host == null) {
+            return;
+        }
+        long date = httpDateEpoch(responseDate);
+        if (date <= 0) {
+            return;
+        }
+        for (String token : tokensIn(requestTexts)) {
+            JwtDecoder.Parsed p = JwtDecoder.parse(token);
+            if (p == null || p.header() == null) {
+                continue;
+            }
+            Issue issue = expiredAccepted(p, status, date);
+            if (issue != null) {
+                emit(host, url, token, p, issue, rr);
+            }
+        }
+    }
+
+    private void emit(String host, String url, String token, JwtDecoder.Parsed p, Issue issue,
+                      HttpRequestResponse rr) {
+        String slot = host.toLowerCase(Locale.ROOT) + "|" + issue.label();
+        String prev = emitted.get(slot);
+        if (prev != null && store.hasFinding(prev)) {
+            return;
+        }
+        Finding f = new Finding(TYPE_PREFIX + issue.label(), issue.severity(), token, url,
+                summary(p) + "  |  Try: " + issue.tryHint(), true);
+        f.setMessages(rr);
+        store.recordFinding(f);
+        if (emitted.size() >= MAX_EMITTED) {
+            emitted.clear();
+        }
+        emitted.put(slot, f.key());
+    }
+
+    /** The issue for a request token whose exp is more than {@link #EXPIRY_SKEW_SEC} before
+     * {@code responseDateSec} on a 2xx response; null otherwise (no exp, no date, non-2xx). */
+    public static Issue expiredAccepted(JwtDecoder.Parsed p, int status, long responseDateSec) {
+        if (p == null || p.payload() == null || status < 200 || status >= 300 || responseDateSec <= 0
+                || !p.payload().has("exp")) {
+            return null;
+        }
+        long exp = JwtDecoder.asLong(p.payload(), "exp");
+        if (exp <= 0 || exp + EXPIRY_SKEW_SEC >= responseDateSec) {
+            return null;
+        }
+        long mins = (responseDateSec - exp) / 60;
+        String ago = mins >= 2880 ? (mins / 1440) + " days" : mins >= 120 ? (mins / 60) + " hours" : mins + " minutes";
+        return new Issue("expired token accepted", Finding.Severity.MEDIUM, "the token expired " + ago
+                + " before this 2xx response -- resend without it: if the response changes, the server reads the "
+                + "token but never checks exp");
+    }
+
+    /** An RFC 1123 HTTP date as epoch seconds, or 0 when absent / unparsable. */
+    static long httpDateEpoch(String date) {
+        if (date == null || date.isBlank()) {
+            return 0;
+        }
+        try {
+            return ZonedDateTime.parse(date.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond();
+        } catch (RuntimeException e) {
+            return 0;
         }
     }
 
@@ -113,9 +179,10 @@ public final class JwtInspector {
             out.add(new Issue("kid header", Finding.Severity.LOW, "kid selects the verification key -- try path "
                     + "traversal (../../../../dev/null with an empty HS256 secret) and SQLi in kid"));
         }
-        if (h.has("jku") || h.has("x5u") || h.has("jwk")) {
-            out.add(new Issue("embedded key / key URL (jku, x5u, jwk)", Finding.Severity.LOW, "point jku / x5u at "
-                    + "a key set you host, or embed your own jwk, and sign with that key (jwt_tool -X s / -X i)"));
+        if (h.has("jku") || h.has("x5u") || h.has("jwk") || h.has("x5c")) {
+            out.add(new Issue("embedded key / key URL (jku, x5u, x5c, jwk)", Finding.Severity.LOW, "point jku / x5u "
+                    + "at a key set you host, or embed your own jwk / self-signed x5c chain, and sign with that key "
+                    + "(jwt_tool -X s / -X i)"));
         }
         if (b != null) {
             if (!b.has("exp")) {
@@ -158,7 +225,7 @@ public final class JwtInspector {
         StringBuilder sb = new StringBuilder("alg=");
         JsonObject h = p.header();
         sb.append(h.has("alg") ? JwtDecoder.str(h, "alg") : "?");
-        for (String k : new String[]{"kid", "jku", "x5u", "jwk"}) {
+        for (String k : new String[]{"kid", "jku", "x5u", "x5c", "jwk"}) {
             if (h.has(k)) {
                 sb.append(", ").append(k);
             }

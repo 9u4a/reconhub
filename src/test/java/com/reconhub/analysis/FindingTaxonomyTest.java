@@ -28,6 +28,17 @@ class FindingTaxonomyTest {
     }
 
     @Test
+    void vendorApiKeySecretsAreSecretNotApi() {
+        for (String type : new String[]{"Google API Key", "OpenAI API Key", "Anthropic API Key", "xAI API Key",
+                "Twilio API Key", "SendGrid API Key", "Mailgun API Key", "Postman API Key", "New Relic API Key",
+                "API key assignment"}) {
+            assertEquals(FindingTaxonomy.Category.SECRET, FindingTaxonomy.categoryOf(type), type);
+        }
+        // the JS call-site rule (a request that *sends* a key header) stays an API inventory item
+        assertEquals(FindingTaxonomy.Category.API, FindingTaxonomy.categoryOf("API key header"));
+    }
+
+    @Test
     void categoryOfOnBlankOrNullTypeIsOther() {
         assertEquals(FindingTaxonomy.Category.OTHER, FindingTaxonomy.categoryOf(null));
         assertEquals(FindingTaxonomy.Category.OTHER, FindingTaxonomy.categoryOf(""));

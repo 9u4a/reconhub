@@ -7,11 +7,14 @@ import burp.api.montoya.http.message.responses.HttpResponse;
 import com.reconhub.core.DataStore;
 import com.reconhub.model.Finding;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
- * Passive security-misconfiguration checks on a response: permissive CORS and missing cookie
- * security flags. Emits {@link Finding}s (deduplicated by type + a stable key).
+ * Passive security-misconfiguration checks on a response: permissive CORS, cookie security flags, and
+ * debug / version-disclosing headers (verdicts in {@link HeaderChecks}). Emits {@link Finding}s (deduplicated by type + a stable key).
  */
 public final class MisconfigInspector {
 
@@ -35,6 +38,12 @@ public final class MisconfigInspector {
         }
         checkCors(request, response, url, rr);
         checkCookies(host, response, url, rr);
+        List<Map.Entry<String, String>> headers = new ArrayList<>();
+        for (HttpHeader h : response.headers()) {
+            headers.add(Map.entry(h.name(), h.value() == null ? "" : h.value()));
+        }
+        record(HeaderChecks.debugHeaders(host, headers), url, rr);
+        record(HeaderChecks.versionDisclosure(host, headers), url, rr);
         checkCsp(host, response, url, rr);
         checkCacheable(host, request, response, url, rr);
     }
@@ -118,7 +127,12 @@ public final class MisconfigInspector {
         String origin = request != null ? request.headerValue("Origin") : null;
 
         String acaoTrim = acao.trim();
-        if ("*".equals(acaoTrim) && credentials) {
+        HeaderChecks.Hit nullOrigin = HeaderChecks.corsNullOrigin(acaoTrim, credentials);
+        if (nullOrigin != null) {
+            // "null" is a fixed value any sandboxed iframe can present -- reported on its own, not as a
+            // reflection of the request's Origin: null.
+            add(nullOrigin.severity(), nullOrigin.type(), nullOrigin.key(), url, nullOrigin.evidence(), rr);
+        } else if ("*".equals(acaoTrim) && credentials) {
             add(Finding.Severity.HIGH, "CORS wildcard +creds",
                     "acao=*|cred", url, "ACAO=* +creds", rr);
         } else if (origin != null && origin.equalsIgnoreCase(acaoTrim) && credentials) {
@@ -154,7 +168,7 @@ public final class MisconfigInspector {
         // A non-wildcard ACAO that reflects Origin without "Vary: Origin" risks a shared cache serving
         // one origin's CORS-enabled response to a different origin. Single-response check only (no
         // cross-request state), so this stays a simple presence check rather than a full poisoning proof.
-        if (!"*".equals(acaoTrim) && origin != null && origin.equalsIgnoreCase(acaoTrim)) {
+        if (nullOrigin == null && !"*".equals(acaoTrim) && origin != null && origin.equalsIgnoreCase(acaoTrim)) {
             String vary = response.headerValue("Vary");
             boolean variesOnOrigin = vary != null
                     && vary.toLowerCase(Locale.ROOT).contains("origin");
@@ -166,13 +180,12 @@ public final class MisconfigInspector {
     }
 
     private void checkCookies(String host, HttpResponse response, String url, HttpRequestResponse rr) {
+        boolean https = url != null && url.regionMatches(true, 0, "https://", 0, 8);
         for (HttpHeader h : response.headers()) {
             if (!"Set-Cookie".equalsIgnoreCase(h.name())) {
                 continue;
             }
             String sc = h.value();
-            String name = cookieName(sc);
-            String lower = sc.toLowerCase(Locale.ROOT);
             // Cookie *values* aren't otherwise scanned anywhere (the secret scanner only ever sees
             // response bodies) -- a JWT or API key delivered purely via Set-Cookie was previously
             // invisible to the whole Findings/Secrets pipeline. Reuses the same scanner + rule set as
@@ -181,25 +194,8 @@ public final class MisconfigInspector {
             if (secretScanner != null) {
                 secretScanner.scan(cookieValue(sc), url, rr);
             }
-            if (!lower.contains("httponly")) {
-                add(Finding.Severity.LOW, "Cookie no HttpOnly",
-                        host + "|" + name + "|httponly", url, name + ": no HttpOnly", rr);
-            }
-            if (!lower.contains("secure")) {
-                add(Finding.Severity.LOW, "Cookie no Secure",
-                        host + "|" + name + "|secure", url, name + ": no Secure", rr);
-            }
-            if (!lower.contains("samesite")) {
-                add(Finding.Severity.INFO, "Cookie no SameSite",
-                        host + "|" + name + "|samesite", url, name + ": no SameSite", rr);
-            }
+            record(HeaderChecks.cookieFlags(host, sc, https), url, rr);
         }
-    }
-
-    private static String cookieName(String setCookie) {
-        int eq = setCookie.indexOf('=');
-        String n = eq > 0 ? setCookie.substring(0, eq).trim() : setCookie.trim();
-        return n.isEmpty() ? "(cookie)" : n;
     }
 
     /** The value portion of a Set-Cookie header: after the first '=', up to the first ';' (attrs). */
@@ -211,6 +207,12 @@ public final class MisconfigInspector {
         String rest = setCookie.substring(eq + 1);
         int semi = rest.indexOf(';');
         return (semi >= 0 ? rest.substring(0, semi) : rest).trim();
+    }
+
+    private void record(List<HeaderChecks.Hit> hits, String url, HttpRequestResponse rr) {
+        for (HeaderChecks.Hit hit : hits) {
+            add(hit.severity(), hit.type(), hit.key(), url, hit.evidence(), rr);
+        }
     }
 
     private void add(Finding.Severity sev, String type, String key, String url, String evidence,

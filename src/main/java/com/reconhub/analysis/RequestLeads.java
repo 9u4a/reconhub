@@ -4,6 +4,7 @@ import com.reconhub.model.Finding;
 
 import java.util.Collection;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,6 +32,12 @@ public final class RequestLeads {
     static final Pattern FILE_PART = Pattern.compile(
             "(?i)content-disposition:[^\\r\\n]{0,300}?filename\\*?=\\s*\"?([^\"\\r\\n;]{0,200})");
     private static final int MAX_BODY_HEAD = 64 * 1024;
+    // Extensions a server may execute or render as active content. Any dot-segment after the first counts,
+    // so "shell.php.jpg" (double extension) is caught too.
+    static final Set<String> ACTIVE_EXTENSIONS = Set.of(
+            "php", "php3", "php4", "php5", "php7", "phtml", "phar", "pht", "jsp", "jspx", "jspf", "asp", "aspx",
+            "ashx", "asmx", "cer", "shtml", "cgi", "pl", "py", "rb", "sh", "war", "exe", "dll", "svg", "html",
+            "htm", "xhtml", "xml", "swf");
 
     private RequestLeads() {
     }
@@ -97,10 +104,28 @@ public final class RequestLeads {
         }
         String m0 = method == null ? "POST" : method.toUpperCase(Locale.ROOT);
         String file = m.group(1).trim();
+        String active = activeExtension(file);
         String evidence = "multipart file part" + (file.isEmpty() ? "" : " (filename \"" + file + "\")")
+                + (active == null ? "" : ", ." + active + " is a server-side script / active-content extension")
                 + "  |  Try: " + UPLOAD_TRY;
-        return new Finding(UPLOAD_TYPE, Finding.Severity.INFO, m0 + " " + normalizedUrl, normalizedUrl, evidence,
-                false);
+        return new Finding(UPLOAD_TYPE, active == null ? Finding.Severity.INFO : Finding.Severity.LOW,
+                m0 + " " + normalizedUrl, normalizedUrl, evidence, false);
+    }
+
+    /** The first dot-segment after the base name that is an active extension (lower-cased), or null. */
+    static String activeExtension(String filename) {
+        if (filename == null) {
+            return null;
+        }
+        String base = filename.substring(Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\')) + 1);
+        String[] seg = base.toLowerCase(Locale.ROOT).split("\\.");
+        for (int i = 1; i < seg.length; i++) {
+            String e = seg[i].trim();
+            if (ACTIVE_EXTENSIONS.contains(e)) {
+                return e;
+            }
+        }
+        return null;
     }
 
     /** A POST/PUT to a path in one of the leads.json auth-flow families; notes when the response carried no

@@ -71,7 +71,8 @@ callback·userId 같은 의미 있는 이름은 "Hidden parameter in JS" 탐지�
 finding의 `locationUrl`이 알려진 JS 파일 URL과 일치하면 JS 소스로 간주(모델 변경 없음).
 
 ## Tech
-호스트별 기술 식별 + 보안 헤더 누락 체크(Findings에도 동일 항목이 LOW로 집계). 검색창 옆 **Host 필터
+호스트별 기술 식별 + 보안 헤더 누락 체크(Findings에도 동일 항목이 LOW로 집계). HSTS는 https에서만 요구,
+CSP `frame-ancestors`가 있으면 X-Frame-Options 대체로 인정, X-Content-Type-Options는 값이 `nosniff`일 때만 통과. 검색창 옆 **Host 필터
 버튼**으로 여러 호스트를 체크박스로 골라 필터링.
 
 ## Match & Replace ⚠ACTIVE
@@ -120,8 +121,11 @@ JS/Tech 전 섹션에 적용**.
 ## 탐지 항목 상세
 API 키/토큰·JWT·인증 헤더·스토리지 URL 등 **시크릿**(응답 본문뿐 아니라 **쿠키 값**도 스캔 — 쿠키로
 오는 JWT 등도 잡힘), **PII**(주민번호·카드·휴대폰), URL 노출 시크릿·오픈 리다이렉트·반사 XSS 후보,
-스택트레이스/SQL 에러 등 응답 시그니처, CORS(와일드카드·크리덴셜·Origin 미검증·Allow-Methods/Headers
-와일드카드)·쿠키·CSP·캐시·혼합 콘텐츠 **미스컨피그**, 노출 파일(`.env`·`.git` 등)·백업, 디버그/진단
+스택트레이스/SQL 에러(MySQL·PostgreSQL·Oracle·MSSQL·SQLite·ODBC)·PHP/Python 스택 프레임·디렉터리 리스팅·
+GraphQL IDE(GraphiQL·Playground 등) 노출 등 응답 시그니처, CORS(와일드카드·크리덴셜·Origin 미검증·`null`
+Origin·Allow-Methods/Headers 와일드카드)·쿠키(속성 파싱, Secure는 https에서만, SameSite=None 표시, 분석용
+쿠키는 완화)·CSP·캐시·혼합 콘텐츠 **미스컨피그**, 디버그/프로파일러 응답 헤더(X-Debug-Token 등)·Server/
+X-Powered-By 버전 노출, 요청의 Basic 인증(http HIGH / https MEDIUM, 자격 증명은 기록 안 함), 노출 파일(`.env`·`.git` 등)·백업, 디버그/진단
 경로, 권한 단서, **비인증 접근 후보**(Authorization·Cookie 없이 보낸 요청에 JSON/XML API나 admin·
 actuator 등 민감 경로가 2xx로 응답 — "Unauthenticated access", 다른 계정/무세션으로 재전송해 비교하라는
 힌트 포함), **OpenAPI/Swagger 스펙**(JSON·**YAML 둘 다**)·**GraphQL
@@ -129,12 +133,13 @@ introspection**(스키마를 실제로 파싱해 타입.필드를 엔드포인�
 (JS 내 `sourceMappingURL` 참조 / 캡처된 `.map`의 원본 소스 목록), 주석, 누락된 보안 헤더. (화면에선
 원문 확인·복사 가능, 리포트에선 마스킹). **요청/응답 단서**: 쿠키로만 인증된 POST에 CSRF 토큰
 파라미터·헤더가 없으면 **CSRF candidate**(form/multipart/text-plain LOW, JSON INFO), 파일 파트가 있는
-multipart 요청은 **File upload endpoint**, 로그인·OTP·비밀번호 재설정·회원가입·토큰 갱신 경로의 POST는
+multipart 요청은 **File upload endpoint**(파일명이 .php·.jsp·.aspx·.svg 같은 실행/액티브 확장자면 LOW, 이중 확장자 포함), 로그인·OTP·비밀번호 재설정·회원가입·토큰 갱신 경로의 POST는
 **Auth flow endpoint**(응답에 rate-limit 헤더가 없으면 표시), JSON 바디를 보낸 POST/PUT/PATCH의 응답에
 role·isAdmin·ownerId·price 같은 권한 필드가 있는데 요청엔 없으면 **Mass assignment candidate**, JSON 응답에
 password·hash·secret·OTP·주민번호류 필드 값이 있으면 **Sensitive field in response**(값은 기록 안 함),
-캡처된 JWT(Authorization·쿠키·응답 본문)에서 alg=none·HS 대칭키·exp 없음/장기 만료·kid/jku/x5u/jwk
-헤더·민감/권한 클레임이 있으면 **JWT weakness**(호스트·이슈당 1건) — 모두 `Try:` 힌트 포함
+캡처된 JWT(Authorization·쿠키·응답 본문)에서 alg=none·HS 대칭키·exp 없음/장기 만료·kid/jku/x5u/x5c/jwk
+헤더·민감/권한 클레임이 있거나, 요청에 실린 토큰이 응답 `Date` 기준 이미 만료됐는데 2xx를 받았으면
+**JWT weakness**(호스트·이슈당 1건) — 모두 `Try:` 힌트 포함
 
 ## 공통 기능 상세
 **Host focus**: 탭 위 `Host focus` 콤보에서 호스트를 고르거나, Dashboard 호스트 / Endpoints·Parameters·

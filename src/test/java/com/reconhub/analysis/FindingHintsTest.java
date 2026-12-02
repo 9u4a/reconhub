@@ -35,6 +35,16 @@ class FindingHintsTest {
     }
 
     @Test
+    void headerCheckTypesGetTheirOwnHint() {
+        assertTrue(FindingHints.forType("CORS null origin +creds").contains("sandbox"));
+        assertTrue(FindingHints.forType("Cookie SameSite=None").contains("cross-site"));
+        assertTrue(FindingHints.forType("Debug header exposed").contains("profiler"));
+        assertTrue(FindingHints.forType("Version disclosure in header").contains("CVE"));
+        assertTrue(FindingHints.forType("Basic auth credentials in request").contains("reusable password"));
+        assertTrue(FindingHints.forType("GraphQL IDE exposed").contains("IDE"));
+    }
+
+    @Test
     void specificEntriesWinOverGenericOnes() {
         assertTrue(FindingHints.forType("CORS reflected +creds").contains("credentials"));
         assertFalse(FindingHints.forType("CORS reflected +creds")

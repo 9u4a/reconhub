@@ -94,6 +94,12 @@ public final class FindingTaxonomy {
         if (has(t, "sensitive route")) {
             return Category.AUTH;
         }
+        // A leaked vendor key ("OpenAI API Key", ...) or a hardcoded key assignment is a secret;
+        // only the API branch's "api key" keyword below (e.g. "API key header", a call site that
+        // sends a key) is API inventory.
+        if (t.endsWith(" api key") || t.startsWith("api key assignment")) {
+            return Category.SECRET;
+        }
 
         if (has(t, "cors", "csp", "cookie", "mixed content", "cacheable", "missing security header")) {
             return Category.MISCONFIG;
@@ -115,7 +121,7 @@ public final class FindingTaxonomy {
             return Category.PII;
         }
         if (has(t, "stack", "trace", "traceback", "exception", "error", "debug",
-                "directory listing", "internal path", "var_dump", "print_r",
+                "directory listing", "internal path", "version disclosure", "var_dump", "print_r",
                 "s3", "blob", "storage", "private ipv4", "exposed", "backup",
                 "feature flag", "non-prod", "internal/", "api base url", "bucket")) {
             return Category.INFO_LEAK;

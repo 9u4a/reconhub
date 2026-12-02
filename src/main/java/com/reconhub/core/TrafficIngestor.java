@@ -35,6 +35,7 @@ import burp.api.montoya.http.message.params.ParsedHttpParameter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -408,7 +409,7 @@ public final class TrafficIngestor implements HttpHandler {
                 }
                 userScanner.scan(responseBody, url, stored);
             }
-            techFingerprinter.fingerprint(ep.host(), response, contentType, responseBody);
+            techFingerprinter.fingerprint(ep.host(), url, response, contentType, responseBody);
             // Passive API-surface discovery (OpenAPI/Swagger/GraphQL) from the captured body.
             apiSpecAnalyzer.analyze(url, contentType, responseBody, stored);
             // Passive source-map exposure (a captured .map is a confirmed original-source leak).
@@ -431,6 +432,10 @@ public final class TrafficIngestor implements HttpHandler {
                     }
                 }
                 jwtInspector.inspect(ep.host(), url, jwtTexts(request, response, responseBody), stored);
+                jwtInspector.inspectAccepted(ep.host(), url,
+                        List.of(Objects.toString(request.headerValue("Authorization"), ""),
+                                Objects.toString(request.headerValue("Cookie"), "")),
+                        status, response.headerValue("Date"), stored);
                 misconfigInspector.inspect(ep.host(), request, response, url, stored);
                 if (isHtml(contentType)) {
                     commentExtractor.extractHtml(responseBody, url, stored);

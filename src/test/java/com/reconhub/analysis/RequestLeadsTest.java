@@ -65,6 +65,20 @@ class RequestLeadsTest {
         assertNull(RequestLeads.upload("POST", URL, "multipart/form-data; boundary=----x",
                 "------x\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello"));
         assertNull(RequestLeads.upload("POST", URL, "application/json", body));
+        assertEquals(Finding.Severity.INFO, f.getSeverity());
+    }
+
+    @Test
+    void scriptOrActiveExtensionRaisesTheUploadLead() {
+        String body = "------x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shell.PHP.jpg\"\r\n"
+                + "Content-Type: image/jpeg\r\n\r\nGIF89a";
+        Finding f = RequestLeads.upload("POST", URL, "multipart/form-data; boundary=----x", body);
+        assertEquals(Finding.Severity.LOW, f.getSeverity());
+        assertTrue(f.getEvidence().contains(".php is a server-side script"), f.getEvidence());
+        assertEquals("svg", RequestLeads.activeExtension("C:\\fakepath\\logo.svg"));
+        assertEquals("aspx", RequestLeads.activeExtension("x.aspx"));
+        assertNull(RequestLeads.activeExtension("report.final.pdf"));
+        assertNull(RequestLeads.activeExtension("php"));
     }
 
     @Test
