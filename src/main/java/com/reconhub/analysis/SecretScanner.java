@@ -52,7 +52,7 @@ public final class SecretScanner {
             while (hits < MAX_MATCHES_PER_RULE && m.find()) {
                 hits++;
                 String match = m.group().trim();
-                if (match.isEmpty()) {
+                if (match.isEmpty() || !SecretValidators.accept(rule.validator, m)) {
                     continue;
                 }
                 String evidence = evidence(body, m.start(), m.end());

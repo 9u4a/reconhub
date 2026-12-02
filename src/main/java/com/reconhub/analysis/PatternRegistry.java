@@ -29,6 +29,8 @@ public final class PatternRegistry {
         /** JS deep-analysis rules only (0.58.0): true when a match names a concrete target (a key, a host,
          * a bucket) and so is a Lead recorded as a Finding; false = a per-file note on the JS asset. */
         public final boolean lead;
+        /** Optional {@link SecretValidators} check a match must pass (0.68.0); null = regex only. */
+        public final String validator;
 
         SecretRule(String name, Finding.Severity severity, Pattern pattern) {
             this(name, severity, pattern, null);
@@ -39,11 +41,17 @@ public final class PatternRegistry {
         }
 
         SecretRule(String name, Finding.Severity severity, Pattern pattern, String note, boolean lead) {
+            this(name, severity, pattern, note, lead, null);
+        }
+
+        SecretRule(String name, Finding.Severity severity, Pattern pattern, String note, boolean lead,
+                   String validator) {
             this.name = name;
             this.severity = severity;
             this.pattern = pattern;
             this.note = note;
             this.lead = lead;
+            this.validator = validator;
         }
     }
 
@@ -239,7 +247,7 @@ public final class PatternRegistry {
 
     private static final class SecretsFile {
         List<Raw> patterns;
-        static final class Raw { String name; String severity; String regex; String note; boolean lead; }
+        static final class Raw { String name; String severity; String regex; String note; boolean lead; String validator; }
     }
 
     private static final class JsFile {
@@ -289,7 +297,11 @@ public final class PatternRegistry {
         for (SecretsFile.Raw raw : f.patterns) {
             try {
                 Finding.Severity sev = parseSeverity(raw.severity);
-                secretRules.add(new SecretRule(raw.name, sev, Pattern.compile(raw.regex)));
+                if (raw.validator != null && !SecretValidators.NAMES.contains(raw.validator)) {
+                    loadErrors.add("secrets[" + raw.name + "]: unknown validator " + raw.validator);
+                    continue;
+                }
+                secretRules.add(new SecretRule(raw.name, sev, Pattern.compile(raw.regex), null, false, raw.validator));
             } catch (PatternSyntaxException e) {
                 loadErrors.add("secrets[" + raw.name + "]: " + e.getMessage());
             }
