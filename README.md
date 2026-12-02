@@ -26,8 +26,8 @@ Proxy History와 Site Map을 읽어 **엔드포인트·파라미터·민감정�
 | **Dashboard** | 전체 요약과 호스트별 현황 |
 | **Endpoints** | 요청 경로 목록, 경로 템플릿(`/users/{id}`), 인증 여부 |
 | **Parameters** | 파라미터 목록과 IDOR·SSRF 등 취약점 후보 분류 |
-| **Findings** | 민감정보·설정 오류·응답 시그니처 탐지 결과, 항목마다 테스트 방법 힌트 |
-| **JS Assets / JS Analysis** | JS 파일별 시크릿·DOM XSS·숨은 경로와 파라미터 |
+| **Findings** | 민감정보·설정 오류·노출 파일·응답 시그니처 탐지 결과, 항목마다 테스트 방법 힌트 |
+| **JS Assets / JS Analysis** | JS 파일과 HTML 인라인 스크립트의 시크릿·DOM XSS·숨은 경로와 파라미터 |
 | **Client Flows** | JS에서 찾은 API 호출(fetch·axios·Angular 등), Repeater로 보내기 |
 | **Tech** | 호스트별 기술 스택과 빠진 보안 헤더 |
 | **Match & Replace** ⚠ACTIVE | 선택한 요청을 여러 세션으로 재전송해 권한 우회 비교 |

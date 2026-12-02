@@ -54,6 +54,11 @@ JS 수집(SHA-256 dedup·옵션 저장) + 내부 엔드포인트·탐지 추출.
 탭 제목에 건수가 표시되고, 긴 칸은 마우스를 올리면 전체 내용, Ctrl+C로 행 복사. 트래픽에 안 잡힌 파일은 **Import JS
 file(s)…**로 로컬에서 불러와 동일 분석.
 
+**HTML 페이지**: 응답 HTML의 인라인 `<script>`(JSON·템플릿 타입 제외)를 `페이지경로#inline` 자산으로 같은 방식으로
+분석하고(페이지 경로당 1회, 데이터를 지우면 다시 분석), `<form>`의 action·method·필드 이름(hidden 값 포함)을
+엔드포인트/파라미터로 등록. 경로 추출은 문자열·템플릿 리터럴만 보고 주석·정규식 안의 경로는 무시하며,
+`` `/users/${id}` ``는 `/users/{id}`로 기록.
+
 ## JS Analysis
 JS에서 나온 탐지 결과만 번들을 가로질러 한 곳에 모아 보는 탭 — 암복호화·권한/인가·위험 싱크/DOM·민감
 설정·API 호출 방식(+JS 내 시크릿·주석). Findings 탭에도 들어가지만 여기서는 **JS 소스만** 추려
@@ -125,12 +130,15 @@ JS/Tech 전 섹션에 적용**.
 
 ## 탐지 항목 상세
 API 키/토큰·JWT·인증 헤더·스토리지 URL 등 **시크릿**(응답 본문뿐 아니라 **쿠키 값**도 스캔 — 쿠키로
-오는 JWT 등도 잡힘), **PII**(주민번호·카드·휴대폰), URL 노출 시크릿·오픈 리다이렉트·반사 XSS 후보,
+오는 JWT 등도 잡힘; 하드코딩된 비밀번호·base64로 인코딩된 개인키·npm/Docker 레지스트리 자격 증명은 값을
+한 번 더 검증해 자리표시자·라벨·인증서는 제외), **PII**(주민번호·카드·휴대폰), URL 노출 시크릿·오픈 리다이렉트·반사 XSS 후보,
 스택트레이스/SQL 에러(MySQL·PostgreSQL·Oracle·MSSQL·SQLite·ODBC)·PHP/Python 스택 프레임·디렉터리 리스팅·
 GraphQL IDE(GraphiQL·Playground 등) 노출 등 응답 시그니처, CORS(와일드카드·크리덴셜·Origin 미검증·`null`
 Origin·Allow-Methods/Headers 와일드카드)·쿠키(속성 파싱, Secure는 https에서만, SameSite=None 표시, 분석용
 쿠키는 완화)·CSP·캐시·혼합 콘텐츠 **미스컨피그**, 디버그/프로파일러 응답 헤더(X-Debug-Token 등)·Server/
-X-Powered-By 버전 노출, 요청의 Basic 인증(http HIGH / https MEDIUM, 자격 증명은 기록 안 함), 노출 파일(`.env`·`.git` 등)·백업, 디버그/진단
+X-Powered-By 버전 노출, 요청의 Basic 인증(http HIGH / https MEDIUM, 자격 증명은 기록 안 함), 노출 파일(`.env`·`.git`·`.htpasswd`·SSH 키·클라우드/레지스트리 자격 증명·Spring actuator·heapdump·phpinfo·
+server-status·로그·SQL 덤프 등 — 본문이 실제 그 파일 내용일 때만 기록하고, SPA 기본 페이지나 다른 경로와 같은
+응답(soft 404)은 제외)·백업, 디버그/진단
 경로, 권한 단서, **비인증 접근 후보**(Authorization·Cookie 없이 보낸 요청에 JSON/XML API나 admin·
 actuator 등 민감 경로가 2xx로 응답 — "Unauthenticated access", 다른 계정/무세션으로 재전송해 비교하라는
 힌트 포함), **OpenAPI/Swagger 스펙**(JSON·**YAML 둘 다**)·**GraphQL
