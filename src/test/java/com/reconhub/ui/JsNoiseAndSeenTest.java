@@ -71,4 +71,20 @@ class JsNoiseAndSeenTest {
         Endpoint jsOnly = new Endpoint("JS", "h.example", "/admin/settings", "/admin/settings");
         assertEquals(Set.of("/admin/users"), JsAnalysisPanel.seenPaths(List.of(answered, jsOnly)));
     }
+
+    @Test
+    void routeTemplateIsSeenWhenAConcreteRequestWasCaptured() {
+        // 0.67.0: /admin/users/:id (JS) vs /admin/users/42 (captured) share a path template
+        Endpoint captured = new Endpoint("GET", "h.example", "/admin/users/42", "https://h.example/admin/users/42");
+        captured.recordObservation(200, "application/json", "proxy", null);
+        Set<String> seen = JsAnalysisPanel.seenPaths(List.of(captured));
+        for (String route : new String[]{"/admin/users/:id", "/admin/users/{userId}", "/admin/users/[id]"}) {
+            Finding f = new Finding("Sensitive route in JS: admin", Finding.Severity.MEDIUM, route,
+                    "https://h.example/app.js", "ev", false);
+            assertEquals(Boolean.TRUE, JsAnalysisPanel.seen(f, seen), route);
+        }
+        Finding other = new Finding("Sensitive route in JS: admin", Finding.Severity.MEDIUM, "/admin/roles/:id",
+                "https://h.example/app.js", "ev", false);
+        assertEquals(Boolean.FALSE, JsAnalysisPanel.seen(other, seen));
+    }
 }

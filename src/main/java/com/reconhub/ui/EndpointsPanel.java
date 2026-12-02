@@ -4,6 +4,7 @@ import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import com.reconhub.active.MatchReplaceEngine;
 import com.reconhub.active.MatchReplaceTarget;
+import com.reconhub.analysis.PathTemplate;
 import com.reconhub.analysis.PayloadCheatsheet;
 import com.reconhub.core.Bookmarks;
 import com.reconhub.core.DataStore;
@@ -22,10 +23,11 @@ import java.util.List;
 public final class EndpointsPanel extends AbstractTablePanel<Endpoint> {
 
     private static final String[] COLS =
-            {"Method", "Host", "Path", "Status", "Content-Type", "Params", "Auth", "Seen", "Source"};
-    private static final int COL_STATUS = 3;
-    private static final int COL_AUTH = 6;
-    private static final int COL_SEEN = 7;
+            {"Method", "Host", "Path", "Template", "Status", "Content-Type", "Params", "Auth", "Seen", "Source"};
+    private static final int COL_TEMPLATE = 3;
+    private static final int COL_STATUS = 4;
+    private static final int COL_AUTH = 7;
+    private static final int COL_SEEN = 8;
 
     private final DataStore store;
     private final PayloadCheatsheet cheatsheet;
@@ -212,16 +214,16 @@ public final class EndpointsPanel extends AbstractTablePanel<Endpoint> {
     @Override protected String[] columns() { return COLS; }
 
     @Override protected int[] columnWidths() {
-        return new int[]{60, 160, 320, 60, 150, 60, 60, 60, 90};
+        return new int[]{60, 160, 320, 260, 60, 150, 60, 60, 60, 90};
     }
 
-    // Status (3), Params (5) and Seen (7) are numeric -- declared so the sorter compares them as numbers
+    // Status (4), Params (6) and Seen (8) are numeric -- declared so the sorter compares them as numbers
     // instead of lexicographically (which would put e.g. "10" before "2"). A static constant (0.43.8,
     // was `new Class<?>[]{...}` built fresh here) -- JTable.getCellRenderer calls columnClasses() once
     // per cell per repaint via Model.getColumnClass, so every subclass's override was allocating a new
     // array for the exact same, never-changing content on every cell of every repaint.
     private static final Class<?>[] COLUMN_CLASSES =
-            {null, null, null, Integer.class, null, Integer.class, null, Integer.class, null};
+            {null, null, null, null, Integer.class, null, Integer.class, null, Integer.class, null};
 
     @Override protected Class<?>[] columnClasses() {
         return COLUMN_CLASSES;
@@ -232,14 +234,17 @@ public final class EndpointsPanel extends AbstractTablePanel<Endpoint> {
             case 0 -> e.getMethod();
             case 1 -> e.getHost();
             case 2 -> e.getPath();
-            case 3 -> e.getLastStatusCode() == 0 ? null : e.getLastStatusCode();
-            case 4 -> shortCt(e.getContentType());
-            case 5 -> e.getParamCount();
+            // Template (0.67.0): /users/42 -> /users/{id}; sorting by it groups the same route together.
+            // Derived from the immutable path (cached in PathTemplate), so it is a stable sort key.
+            case COL_TEMPLATE -> PathTemplate.normalize(e.getPath());
+            case COL_STATUS -> e.getLastStatusCode() == 0 ? null : e.getLastStatusCode();
+            case 5 -> shortCt(e.getContentType());
+            case 6 -> e.getParamCount();
             case COL_AUTH -> e.authStatus();
             // Seen = traffic observations; blank for JS-discovered links, whose counter tracks how often
             // the link was found in JS, not requests seen.
             case COL_SEEN -> "JS".equals(e.getMethod()) ? null : e.getObservations();
-            case 8 -> String.join(",", e.getSources());
+            case 9 -> String.join(",", e.getSources());
             default -> "";
         };
     }

@@ -6,6 +6,7 @@ import com.reconhub.analysis.FindingHints;
 import com.reconhub.analysis.FindingTaxonomy;
 import com.reconhub.analysis.JsAnalyzer;
 import com.reconhub.analysis.JsRisk;
+import com.reconhub.analysis.PathTemplate;
 import com.reconhub.core.Bookmarks;
 import com.reconhub.core.DataStore;
 import com.reconhub.core.Hosts;
@@ -182,7 +183,8 @@ public final class JsAnalysisPanel extends AbstractTablePanel<Finding> {
             return null;
         }
         if (f.getType().startsWith(ROUTE_PREFIX)) {
-            return seenPaths.contains(JsAnalyzer.routePath(f.getRawMatch()));
+            String route = JsAnalyzer.routePath(f.getRawMatch());
+            return seenPaths.contains(route) || seenPaths.contains(PathTemplate.shape(route));
         }
         if (f.getType().startsWith(JsAnalyzer.HIDDEN_PARAM_PREFIX)) {
             return seenParams.contains(f.getRawMatch());
@@ -200,12 +202,16 @@ public final class JsAnalysisPanel extends AbstractTablePanel<Finding> {
     }
 
     /** Paths of endpoints that actually answered in captured traffic (status != 0), normalized like
-     * {@link JsAnalyzer#routePath}. Pure/static for headless testing. */
+     * {@link JsAnalyzer#routePath}, plus each one's {@link PathTemplate#shape} so a JS route written as
+     * {@code /users/:id} counts as seen when {@code /users/42} was captured. Pure/static for headless
+     * testing. */
     static Set<String> seenPaths(List<Endpoint> endpoints) {
         Set<String> out = new HashSet<>();
         for (Endpoint e : endpoints) {
             if (e.getLastStatusCode() != 0) {
-                out.add(JsAnalyzer.routePath(e.getPath()));
+                String route = JsAnalyzer.routePath(e.getPath());
+                out.add(route);
+                out.add(PathTemplate.shape(route));
             }
         }
         return out;

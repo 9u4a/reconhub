@@ -72,15 +72,18 @@ public final class ClientFlowLeads {
     /** Captured endpoints that answered (status != 0), indexed by method for {@link #find}. */
     public static final class SeenIndex {
         private final Map<String, List<Object[]>> byMethod = new HashMap<>();   // method -> {path, endpoint}
+        private final Map<String, Endpoint> byShape = new HashMap<>();          // method + " " + shape -> endpoint
 
         public Endpoint find(ClientFlow f) {
-            List<Object[]> rows = byMethod.get(f.getMethod().toUpperCase(Locale.ROOT));
+            String method = f.getMethod().toUpperCase(Locale.ROOT);
+            List<Object[]> rows = byMethod.get(method);
             if (rows == null) return null;
             Pattern p = f.pathPattern();
             for (Object[] r : rows) {
                 if (p.matcher((String) r[0]).matches()) return (Endpoint) r[1];
             }
-            return null;
+            // 0.67.0: a flow built from a concrete call ("/users/1") still matches a captured "/users/42"
+            return byShape.get(method + " " + PathTemplate.shape(JsAnalyzer.routePath(f.pathOnly())));
         }
     }
 
@@ -88,8 +91,10 @@ public final class ClientFlowLeads {
         SeenIndex idx = new SeenIndex();
         for (Endpoint e : endpoints) {
             if (e.getLastStatusCode() == 0 || e.getMethod() == null) continue;
-            idx.byMethod.computeIfAbsent(e.getMethod().toUpperCase(Locale.ROOT), k -> new ArrayList<>())
-                    .add(new Object[]{JsAnalyzer.routePath(e.getPath()), e});
+            String method = e.getMethod().toUpperCase(Locale.ROOT);
+            String route = JsAnalyzer.routePath(e.getPath());
+            idx.byMethod.computeIfAbsent(method, k -> new ArrayList<>()).add(new Object[]{route, e});
+            idx.byShape.putIfAbsent(method + " " + PathTemplate.shape(route), e);
         }
         return idx;
     }

@@ -53,6 +53,17 @@ class ClientFlowLeadsTest {
     }
 
     @Test
+    void concreteFlowPathMatchesByTemplate() {
+        // 0.67.0: a flow built from a literal call ("/api/users/1") still counts as seen for "/api/users/42"
+        DataStore store = new DataStore();
+        Endpoint e = endpoint(store, "GET", "/api/users/42", 200);
+        ClientFlowLeads.SeenIndex idx = ClientFlowLeads.index(store.snapshotEndpoints());
+        assertSame(e, idx.find(flow("GET", "/api/users/1", List.of(), List.of(), "")));
+        assertNull(idx.find(flow("POST", "/api/users/1", List.of(), List.of(), "")));
+        assertNull(idx.find(flow("GET", "/api/users/me", List.of(), List.of(), "")));
+    }
+
+    @Test
     void endpointsOnlyReferencedInJsAreNotSeen() {
         DataStore store = new DataStore();
         endpoint(store, "GET", "/api/admin", 0);   // status 0 = never answered (JS-referenced only)
