@@ -19,6 +19,7 @@ import com.reconhub.analysis.ParameterExtractor;
 import com.reconhub.analysis.PiiScanner;
 import com.reconhub.analysis.AccessLeads;
 import com.reconhub.analysis.BodyLeads;
+import com.reconhub.analysis.HtmlInline;
 import com.reconhub.analysis.JwtInspector;
 import com.reconhub.analysis.RequestLeads;
 import com.reconhub.analysis.PatternRegistry;
@@ -439,6 +440,10 @@ public final class TrafficIngestor implements HttpHandler {
                 misconfigInspector.inspect(ep.host(), request, response, url, stored);
                 if (isHtml(contentType)) {
                     commentExtractor.extractHtml(responseBody, url, stored);
+                    // 0.68.0: inline <script> code + <form>s get the JS / endpoint treatment
+                    if (HtmlInline.looksLikeHtml(responseBody)) {
+                        jsAnalyzer.analyzeHtml(url, responseBody, stored);
+                    }
                 }
             }
         }

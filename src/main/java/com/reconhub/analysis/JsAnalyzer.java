@@ -77,6 +77,77 @@ public final class JsAnalyzer {
     }
 
     public void analyze(String url, String body, HttpRequestResponse messages) {
+        analyze(url, body, messages, true);
+    }
+
+    /**
+     * Inline {@code <script>} code and {@code <form>}s of an HTML page (0.68.0). The scripts are analyzed as
+     * one JS asset {@code <page>#inline} (SHA dedup, so a template rendered on many pages runs once) without
+     * a secret scan -- the HTML body was already secret-scanned as a response. Forms become endpoints (only
+     * when not already known, so page reloads don't count as observations) and their field names join the
+     * hidden-parameter wordlist / findings.
+     */
+    public void analyzeHtml(String pageUrl, String html, HttpRequestResponse messages) {
+        if (pageUrl == null || html == null || html.isEmpty()) {
+            return;
+        }
+        // Once per page path: inline code often embeds per-request values (nonces, CSRF tokens, timestamps),
+        // so SHA dedup alone would add a new asset on every reload.
+        String inline = inlineUrl(pageUrl);
+        if (inlinePages.size() >= MAX_INLINE_PAGES) {
+            inlinePages.clear();
+        }
+        String prevSha = inlinePages.get(inline);
+        if (prevSha == null || !store.hasJsAsset(prevSha)) {      // re-runs after a data clear
+            String js = HtmlInline.scripts(html);
+            if (!js.isBlank()) {
+                inlinePages.put(inline, HashUtil.sha256(js));
+                analyze(inline, js, messages, false);
+            }
+        }
+        recordForms(pageUrl, HtmlInline.forms(html, pageUrl), messages);
+    }
+
+    private static final int MAX_INLINE_PAGES = 20_000;
+    private final java.util.Map<String, String> inlinePages = new java.util.concurrent.ConcurrentHashMap<>();   // page#inline -> sha
+
+    /** {@code page#inline}: the page URL without query / fragment, marked as the page's inline code. */
+    static String inlineUrl(String pageUrl) {
+        int cut = pageUrl.length();
+        int q = pageUrl.indexOf('?');
+        if (q >= 0) cut = q;
+        int h = pageUrl.indexOf('#');
+        if (h >= 0) cut = Math.min(cut, h);
+        return pageUrl.substring(0, cut) + "#inline";
+    }
+
+    private void recordForms(String pageUrl, List<HtmlInline.Form> forms, HttpRequestResponse messages) {
+        Pattern interesting = patterns.jsParamInteresting();
+        int recorded = 0;
+        for (HtmlInline.Form f : forms) {
+            String norm = f.normalizedUrl();
+            if (!store.hasEndpoint(com.reconhub.model.Endpoint.key(f.method(), norm))) {
+                store.recordEndpoint(f.method(), f.host(), f.path(), norm, 0, "", "html-form",
+                        new java.util.TreeSet<>(f.fields()), null, Set.of(pageUrl));
+            }
+            for (String name : f.fields()) {
+                store.recordJsParamName(name, pageUrl);
+                boolean hidden = f.hidden().containsKey(name);
+                if (recorded >= MAX_PARAM_FINDINGS_PER_BODY || !(hidden && isInterestingParam(name, interesting))) {
+                    continue;
+                }
+                Finding finding = new Finding(HIDDEN_PARAM_PREFIX + name, Finding.Severity.LOW, name, pageUrl,
+                        "hidden form field (" + f.method() + " " + norm + ")  |  Try: change its value (true / admin / "
+                                + "another user's id) when submitting the form and diff the response", false);
+                finding.setMessages(messages);
+                store.recordFinding(finding);
+                recorded++;
+            }
+        }
+    }
+
+    /** @param scanSecrets false for inline page code whose HTML body was already secret-scanned */
+    public void analyze(String url, String body, HttpRequestResponse messages, boolean scanSecrets) {
         if (body == null || body.isBlank()) {
             return;
         }
@@ -106,7 +177,7 @@ public final class JsAnalyzer {
         asset.setExtractedEndpoints(links.size());
         asset.setPreview(buildPreview(links, body));
 
-        int secrets = secretScanner.scan(body, url, messages);
+        int secrets = scanSecrets ? secretScanner.scan(body, url, messages) : 0;
         asset.setExtractedSecrets(secrets);
 
         sourceMapDetector.checkJsBody(url, body, messages);
@@ -200,24 +271,89 @@ public final class JsAnalyzer {
         // LinkedHashSet, not HashSet: preview sampling needs a deterministic order (the same body is
         // only ever analyzed once, due to SHA-256 dedup, so its preview must come out the same way
         // every time -- not depend on HashSet's unspecified iteration order).
-        Set<String> seen = new LinkedHashSet<>();
-        for (PatternRegistry.JsLinkRule rule : patterns.jsLinkRules()) {
-            Matcher m = rule.pattern.matcher(body);
-            int hits = 0;
-            while (m.find() && hits < MAX_LINKS_PER_RULE) {
-                hits++;
-                String link = m.groupCount() >= 1 && m.group(1) != null ? m.group(1) : m.group();
-                link = link.trim();
-                if (!isInterestingLink(link) || !seen.add(link)) {
-                    continue;
-                }
-                String linkHost = link.startsWith("http") ? Hosts.of(link) : host;
-                store.recordEndpoint("JS", linkHost, link, link, 0, "", "js",
-                        Set.of(), null, Set.of(jsUrl));
-            }
+        Set<String> seen = extractLinks(body, patterns.jsLinkRules());
+        for (String link : seen) {
+            String linkHost = link.startsWith("http") ? Hosts.of(link) : host;
+            store.recordEndpoint("JS", linkHost, link, link, 0, "", "js", Set.of(), null, Set.of(jsUrl));
         }
         recordSensitiveRoutes(seen, jsUrl, messages);
         return new ArrayList<>(seen);
+    }
+
+    /** Longest string / template literal the link rules are run on. */
+    static final int MAX_LINK_LITERAL = 4000;
+
+    /**
+     * Links in a JS body (0.68.0): the link rules run on each string / template-literal token, so paths in
+     * comments and regex literals no longer count, and a template like {@code `/api/users/${id}`} becomes
+     * {@code /api/users/{id}} (it used to be dropped). Bodies over the structural-analysis cap fall back to
+     * the rules over the raw text. Distinct links, first-seen order. Pure/static for headless testing.
+     */
+    static Set<String> extractLinks(String body, List<PatternRegistry.JsLinkRule> rules) {
+        Set<String> seen = new LinkedHashSet<>();
+        int budget = MAX_LINKS_PER_RULE * Math.max(1, rules.size());
+        if (body.length() > JsStructuralAnalyzer.MAX_INPUT) {
+            for (PatternRegistry.JsLinkRule rule : rules) {
+                collect(rule.pattern.matcher(body), seen, MAX_LINKS_PER_RULE);
+            }
+            return seen;
+        }
+        JsLexer lx = JsLexer.tokenize(body);
+        for (int t = 0; t < lx.size() && seen.size() < budget; t++) {
+            byte k = lx.kind(t);
+            if (k != JsLexer.STRING && k != JsLexer.TEMPLATE) {
+                continue;
+            }
+            int len = lx.end(t) - lx.start(t);
+            if (len < 4 || len > MAX_LINK_LITERAL) {
+                continue;
+            }
+            String tok = lx.text(t);
+            if (k == JsLexer.TEMPLATE && tok.contains("${")) {
+                String tpl = JsClientFlows.templateLiteral(tok).trim();
+                if (isTemplateLink(tpl) && isInterestingLink(tpl)) {
+                    seen.add(tpl);
+                }
+                continue;
+            }
+            // the rules expect a quoted literal; a backtick template without ${} is quoted the same way
+            String quoted = k == JsLexer.TEMPLATE ? '"' + tok.substring(1, Math.max(1, tok.length() - 1)) + '"' : tok;
+            for (PatternRegistry.JsLinkRule rule : rules) {
+                collect(rule.pattern.matcher(quoted), seen, budget);
+            }
+        }
+        return seen;
+    }
+
+    private static void collect(Matcher m, Set<String> seen, int budget) {
+        int hits = 0;
+        while (hits < budget && m.find()) {
+            hits++;
+            String link = m.groupCount() >= 1 && m.group(1) != null ? m.group(1) : m.group();
+            link = link.trim();
+            if (isInterestingLink(link)) {
+                seen.add(link);
+            }
+        }
+    }
+
+    /** A converted template literal that is a path: URL-safe characters only, a '/', and some literal text
+     * besides the {placeholders}. */
+    static boolean isTemplateLink(String tpl) {
+        if (tpl.length() < 3 || tpl.length() > 300 || tpl.indexOf('/') < 0) {
+            return false;
+        }
+        boolean literalLetter = false;
+        int depth = 0;
+        for (int i = 0; i < tpl.length(); i++) {
+            char c = tpl.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}') depth--;
+            else if (!(Character.isLetterOrDigit(c) || "_?&=/-#.:%~+,;@".indexOf(c) >= 0) || c > 127) return false;
+            else if (depth == 0 && Character.isLetter(c)) literalLetter = true;
+        }
+        return literalLetter && depth == 0
+                && (tpl.startsWith("/") || tpl.startsWith("http://") || tpl.startsWith("https://") || tpl.startsWith("{"));
     }
 
     /** One finding per (route rule, route) for links that look like sensitive surface (0.55.0) -- the

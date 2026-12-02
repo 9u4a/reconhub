@@ -174,7 +174,11 @@ public final class DataStore {
 
     // ---- Findings --------------------------------------------------------
 
-    /** @return true if this was a new (previously unseen) finding. */
+    /** Whether an endpoint with this {@link Endpoint#key()} is currently stored. */
+    public boolean hasEndpoint(String key) {
+        return key != null && endpoints.containsKey(key);
+    }
+
     /** Whether a finding with this {@link Finding#key()} is currently stored. */
     public boolean hasFinding(String key) {
         return key != null && findings.containsKey(key);
